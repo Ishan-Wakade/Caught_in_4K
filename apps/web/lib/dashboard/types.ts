@@ -10,6 +10,8 @@ export type HeartbeatInput = {
   fps: number | null;
   model_backend: string | null;
   stream_url: string | null;
+  site_name?: string | null;
+  camera_name?: string | null;
 };
 export type CameraHealth = Omit<HeartbeatInput, "site_id" | "camera_id"> & {
   id: string;

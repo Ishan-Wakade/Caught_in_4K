@@ -81,7 +81,7 @@ export function validateAnnouncementInput(value: unknown): AnnouncementRecord {
 }
 
 export function validateHeartbeatInput(value: unknown): HeartbeatInput {
-  const hb = object(value, ["site_id", "camera_id", "status", "fps", "model_backend", "stream_url"]);
+  const hb = object(value, ["site_id", "camera_id", "status", "fps", "model_backend", "stream_url", "site_name", "camera_name"]);
   const { status = "online" } = hb;
   if (status !== "online" && status !== "degraded" && status !== "offline") invalid("status");
   const stream_url = optional(hb.stream_url, "stream_url", 2048);
@@ -90,10 +90,14 @@ export function validateHeartbeatInput(value: unknown): HeartbeatInput {
     if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password
       || url.search || url.hash) invalid("stream_url");
   }
+  const site_name = optional(hb.site_name, "site_name", 128);
+  const camera_name = optional(hb.camera_name, "camera_name", 128);
   return {
     site_id: required(hb.site_id, "site_id"), camera_id: required(hb.camera_id, "camera_id"),
     status, fps: metric(hb.fps, "fps", 1000), model_backend: optional(hb.model_backend, "model_backend", 128),
     stream_url,
+    ...(site_name !== null ? { site_name } : {}),
+    ...(camera_name !== null ? { camera_name } : {}),
   };
 }
 
@@ -186,8 +190,10 @@ export async function getSummary(filters: DashboardFilters): Promise<DashboardSu
     counts[row.destination]++;
     sources[row.source]++;
     const bucket = buckets[Math.floor((Date.parse(row.announced_at) - +from) / size)];
-    bucket.counts[row.destination]++;
-    bucket.total++;
+    if (bucket) {
+      bucket.counts[row.destination]++;
+      bucket.total++;
+    }
     if (row.waited_s != null) { wait += row.waited_s; waits++; }
     if (row.confidence != null) { confidence += row.confidence; scores++; }
   }

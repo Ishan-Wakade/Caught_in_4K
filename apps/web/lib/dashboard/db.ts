@@ -290,13 +290,14 @@ export async function ingestAnnouncements(items: AnnouncementRecord[]): Promise<
 export async function recordHeartbeat(hb: HeartbeatInput): Promise<void> {
   await ensureReady();
   await withTransaction(async (client) => {
-    await ensureSite(client, hb.site_id);
+    await ensureSite(client, hb.site_id, hb.site_name ?? hb.site_id);
     await client.query(
       `INSERT INTO dashboard_cameras (
          site_id, id, name, status, fps, model_backend, last_heartbeat_at, offline_since, stream_url
-       ) VALUES ($1, $2, $2, $3, $4, $5, statement_timestamp(),
+       ) VALUES ($1, $2, $7, $3, $4, $5, statement_timestamp(),
                  CASE WHEN $3 = 'offline' THEN statement_timestamp() END, $6)
        ON CONFLICT (site_id, id) DO UPDATE SET
+         name = COALESCE($8, dashboard_cameras.name),
          status = EXCLUDED.status, fps = EXCLUDED.fps, model_backend = EXCLUDED.model_backend,
          last_heartbeat_at = EXCLUDED.last_heartbeat_at,
          offline_since = CASE WHEN EXCLUDED.status = 'offline'
@@ -304,7 +305,10 @@ export async function recordHeartbeat(hb: HeartbeatInput): Promise<void> {
          stream_url = EXCLUDED.stream_url
        WHERE dashboard_cameras.last_heartbeat_at IS NULL
           OR dashboard_cameras.last_heartbeat_at <= EXCLUDED.last_heartbeat_at`,
-      [hb.site_id, hb.camera_id, hb.status, hb.fps, hb.model_backend, hb.stream_url],
+      [
+        hb.site_id, hb.camera_id, hb.status, hb.fps, hb.model_backend, hb.stream_url,
+        hb.camera_name ?? hb.camera_id, hb.camera_name ?? null,
+      ],
     );
   });
   emitDashboardEvent("heartbeat", { site_id: hb.site_id, camera_id: hb.camera_id });

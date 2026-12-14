@@ -63,6 +63,7 @@ export async function POST(request: Request) {
     if (input && typeof input === "object" && !Array.isArray(input)) {
       if ("items" in input) items = input.items;
       else if ("announcements" in input) items = input.announcements;
+      else if ("id" in input) items = [input];
     }
     if (!Array.isArray(items) || !items.length) throw new CoreError(400, "Expected at least one announcement");
     if (items.length > 100) throw new CoreError(413, "Expected at most 100 announcements");

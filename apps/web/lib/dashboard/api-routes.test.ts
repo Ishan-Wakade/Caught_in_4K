@@ -110,7 +110,7 @@ describe("dashboard read routes", () => {
 
   it("keeps the catalog's approved array response and supports sample catalog reads", async () => {
     vi.mocked(db.listApproved).mockResolvedValueOnce([catalogRow]);
-    expect(await (await getCatalog()).json()).toEqual([catalogRow]);
+    expect(await (await getCatalog(get("catalog"))).json()).toEqual([catalogRow]);
 
     const sample = await getCatalog(get("catalog?fallback=1"));
     expect(sample.status).toBe(200);

@@ -5,9 +5,9 @@ import { body, requireManager, respond } from "../../_core/http";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request?: Request) {
+export async function GET(request: Request) {
   return respond(async () => {
-    if (request && new URL(request.url).searchParams.get("fallback") === "1") {
+    if (new URL(request.url).searchParams.get("fallback") === "1") {
       const { items } = await getCatalogSnapshot();
       return items.filter((item) => item.status === "approved");
     }

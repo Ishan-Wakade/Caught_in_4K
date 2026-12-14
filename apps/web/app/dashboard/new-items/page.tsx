@@ -1,34 +1,28 @@
 import { Section } from "@/components/dashboard/charts";
-import { listPending, type CatalogRow } from "@/lib/dashboard/db";
 import { NewItemsList } from "@/components/dashboard/NewItemsList";
+import { getCatalogSnapshot } from "@/lib/dashboard/queries";
 
 export const dynamic = "force-dynamic";
 
 export default async function NewItemsPage() {
-  let items: CatalogRow[] = [];
-  let error: string | null = null;
-  try {
-    items = await listPending();
-  } catch (e) {
-    error = e instanceof Error ? e.message : "Catalog database unavailable";
-  }
+  const snapshot = await getCatalogSnapshot().catch(() => null);
+  const pendingItems = snapshot?.items
+    .filter(({ status }) => status === "pending")
+    .sort((a, b) => new Date(b.last_seen_at).getTime() - new Date(a.last_seen_at).getTime()) ?? [];
 
   return (
     <>
       <div className="flex flex-col gap-2">
         <h1 className="m-0 font-display text-[40px] leading-none font-bold">New items</h1>
-        <span className="text-[15px] text-ink-2">Items the camera couldn&apos;t match to your approved catalog, pending manual review.</span>
-        {!error && <span className="text-[15px] text-ink-2">{items.length ? `${items.length} to review. Approved items join your catalog.` : "All caught up."}</span>}
+        <span className="text-[15px] text-ink-2">Review items the camera couldn&apos;t match. Approved items join your catalog.</span>
       </div>
-      {error ? (
-        <Section>
-          <p className="m-0 text-[15px] text-clay-deep">{error}</p>
-        </Section>
-      ) : (
-        <Section>
-          <NewItemsList initial={items} />
-        </Section>
-      )}
+      <Section>
+        {snapshot ? (
+          <NewItemsList initial={pendingItems} mode={snapshot.mode} />
+        ) : (
+          <p role="alert" className="m-0 text-[15px] text-clay-deep">The catalog database is unavailable.</p>
+        )}
+      </Section>
     </>
   );
 }

@@ -1,9 +1,10 @@
 "use client";
 
-import { Section, num } from "@/components/dashboard/charts";
-import { useFilters } from "@/components/dashboard/DashboardContext";
+import { DEST_COLOR, DEST_LABEL, DESTINATIONS, Section } from "@/components/dashboard/charts";
+import { dashboardQuery, useDashboardData, useFilters } from "@/components/dashboard/DashboardContext";
 import { Filters } from "@/components/dashboard/Filters";
-import { DEST_COLOR, DEST_LABEL, DESTINATIONS, SITES, countBy, slice, windowFor, type Destination } from "@/lib/dashboard/sample";
+import { num, pct } from "@/lib/dashboard/format";
+import type { DashboardBinsResponse, Destination } from "@/lib/dashboard/types";
 import { BinFigure } from "@/components/BinFigure";
 import type { BinStatus } from "@/lib/types";
 
@@ -71,18 +72,23 @@ function DestIcon({ dest }: { dest: Destination }) {
 }
 
 /** One bin's count + most-announced items for a site, in the selected window. */
-function BinCard({ dest, total, top }: { dest: Destination; total: number; top: [string, number][] }) {
+function BinCard({ dest, count, siteTotal, top }: {
+  dest: Destination;
+  count: number;
+  siteTotal: number;
+  top: DashboardBinsResponse["sites"][number]["items"];
+}) {
   return (
-    <div className="flex min-w-0 flex-1 flex-col rounded-xl bg-paper-deep p-5">
+    <div className="flex min-w-0 flex-col rounded-xl bg-paper-deep p-5">
       <span className="flex h-6 items-center justify-between gap-2 text-[15px] font-bold text-ink-2">
         {DEST_LABEL[dest]}
         <DestIcon dest={dest} />
       </span>
-      <span className="mt-3 font-display text-[34px] leading-none font-extrabold text-ink tabular-nums">{num(total)}</span>
-      <span className="mt-1 text-xs text-muted">items this range</span>
+      <span className="mt-3 font-display text-[34px] leading-none font-extrabold text-ink tabular-nums">{num(count)}</span>
+      <span className="mt-1 text-xs text-muted">{pct(count, siteTotal)} of site guidance</span>
       <ul className="m-0 mt-4 flex list-none flex-col divide-y divide-rule-soft border-t border-rule-soft p-0">
         {top.length === 0 && <li className="py-2 text-sm text-muted">Nothing yet</li>}
-        {top.map(([item, n]) => (
+        {top.map(({ item_name: item, count: n }) => (
           <li key={item} className="flex justify-between gap-3 py-2 text-sm">
             <span className="text-ink">{item}</span>
             <span className="text-ink-2 tabular-nums">{num(n)}</span>
@@ -95,8 +101,8 @@ function BinCard({ dest, total, top }: { dest: Destination; total: number; top: 
 
 export default function BinsPage() {
   const { site, range } = useFilters();
-  const w = windowFor(range);
-  const sites = site === "all" ? SITES : SITES.filter((s) => s.id === site);
+  const query = dashboardQuery(site, range);
+  const { data, error } = useDashboardData<DashboardBinsResponse>(`/api/dashboard/bins?${query}`);
 
   return (
     <>
@@ -105,24 +111,32 @@ export default function BinsPage() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex flex-col gap-2">
           <h1 className="m-0 font-display text-[40px] leading-none font-bold">Bins</h1>
-          <span className="text-[15px] text-ink-2">How many items were categorized into each bin at each site</span>
+          <span className="text-[15px] text-ink-2">Voice guidance by destination and site</span>
         </div>
         <Filters />
       </div>
-      {sites.map((s) => {
-        const rows = slice(s.id, w.from, w.to);
-        return (
-          <Section key={s.id} title={s.name}>
-            <div className="flex flex-wrap gap-4">
-              {DESTINATIONS.map((d) => {
-                const inDest = rows.filter((a) => a.dest === d);
-                const top = [...countBy(inDest, (a) => a.item)].sort((a, b) => b[1] - a[1]).slice(0, 5);
-                return <BinCard key={d} dest={d} total={inDest.length} top={top} />;
-              })}
-            </div>
-          </Section>
-        );
-      })}
+      {error && <p role="alert" className="text-clay-deep">Unable to refresh bin guidance.</p>}
+      {!data && !error && <p role="status" className="text-muted">Loading bin guidance…</p>}
+      {data?.sites.length === 0 && <p className="text-muted">No sites to show.</p>}
+      {data?.sites.map(({ site_id, name, total, counts, items }) => (
+        <Section key={site_id} title={name}>
+          <p className="m-0 text-sm text-ink-2">
+            <strong>{pct(counts.recycle + counts.compost, total - counts.none)} diversion rate</strong>
+            {" · Recycling and compost share, excluding special disposal"}
+          </p>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {DESTINATIONS.map((dest) => (
+              <BinCard
+                key={dest}
+                dest={dest}
+                count={counts[dest]}
+                siteTotal={total}
+                top={items.filter((item) => item.destination === dest).slice(0, 5)}
+              />
+            ))}
+          </div>
+        </Section>
+      ))}
     </>
   );
 }

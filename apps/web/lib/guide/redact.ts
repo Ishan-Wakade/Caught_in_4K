@@ -49,13 +49,20 @@ export async function loadFaceFinder(): Promise<FaceFinder | null> {
 
 /** The demo key: from the URL fragment (#key=…, never sent to a server; erased from the address bar), else stored. */
 export function readGuideKey(): string {
+  const fragment = new URLSearchParams(window.location.hash.slice(1));
+  if (fragment.has("key")) {
+    const key = fragment.get("key") ?? "";
+    // Scrub the credential even when storage is blocked; keep query options such as ?debug.
+    fragment.delete("key");
+    const rest = fragment.toString();
+    window.history.replaceState(null, "", window.location.pathname + window.location.search + (rest ? `#${rest}` : ""));
+    try {
+      if (key) localStorage.setItem("guide.token", key);
+      else localStorage.removeItem("guide.token");
+    } catch { /* Private browsing may disable persistence; the key still works this session. */ }
+    return key;
+  }
   try {
-    const k = new URLSearchParams(window.location.hash.slice(1)).get("key");
-    if (k) {
-      localStorage.setItem("guide.token", k);
-      window.history.replaceState(null, "", window.location.pathname);
-      return k;
-    }
     return localStorage.getItem("guide.token") ?? "";
   } catch {
     return "";

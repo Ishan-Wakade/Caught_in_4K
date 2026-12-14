@@ -19,7 +19,7 @@ const STD = [0.26862954, 0.26130258, 0.27577711];
 /** Hold-up demo (not in the worker): an empty hand this long starts a new item ... */
 const NEW_ITEM_AFTER_S = 0.3; // 17 Oct: was 1.5 s; the item out of view as long as the banner's fade (IN_VIEW_S)
 /** ... and, without the demo key, an item held this long with no catalog answer is "trash" (team rule; off for the live
- * demo, see SAY_TRASH_WHEN_UNSURE). With the key, DeepSeek + Jev are asked first, as in the worker (assist.ts). */
+ * demo, see SAY_TRASH_WHEN_UNSURE). With the key, Claude + Jev are asked first, as in the worker (assist.ts). */
 const UNSURE_AFTER_S = 2.0;
 /** The item counts as in view while a look saw it this recently (~3 looks): the page fades the banner out after that. */
 const IN_VIEW_S = 0.3;
@@ -37,7 +37,7 @@ export type GuidePerson = {
   holding: boolean;
   looks: Array<{ pItem: number; label: string }>;
 };
-/** source: "clip" (on this device), "llm" / "catalog" (DeepSeek + Jev on the server), "default" (trash fallback). */
+/** source: "clip" (on this device), "llm" / "catalog" (Claude + Jev on the server), "default" (trash fallback). */
 export type Banner = { message: GuideMessage; fallback: boolean; source?: string };
 /** inView: the held item is in view right now (banner shown; it fades out when false). checking: an item in view has
  * no answer yet (the page says it is looking); unsure: still none after UNSURE_AFTER_S (CLIP only: not in the catalog)
@@ -52,7 +52,7 @@ export type GuideFrame = {
   clipMs: number;
   speak: Speak[];
 };
-/** The server path (needs the demo key): ask DeepSeek + Jev about each held item, from face-redacted crops only. */
+/** The server path (needs the demo key): ask Claude + Jev about each held item, from face-redacted crops only. */
 export type AssistDeps = {
   identify: (crops: string[]) => Promise<Asked>;
   /** JPEG data URL of `box` with every head blacked out, or null if it must not leave the device. */

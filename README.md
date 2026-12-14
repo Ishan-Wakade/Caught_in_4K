@@ -48,7 +48,7 @@ The finished dashboard will show how many items were categorized over time, with
 | Python, OpenCV, NumPy | Video input, image crops, geometry, and worker orchestration. |
 | YOLO11n-pose | Locates people, hands, and floor positions for carrying and approach detection. |
 | CLIP | Matches hand crops to product descriptions and store reference images. |
-| DeepSeek and Claude (Haiku 5.5) | Swappable vision-language identification for unfamiliar items; the live guide defaults to DeepSeek, the recorded-demo pipeline defaults to Claude. |
+| Claude (Haiku 5.5 live, Sonnet 5.5 prerecorded) and optional DeepSeek | Swappable vision-language identification for unfamiliar items; both live and recorded guides default to Claude. |
 | Jev | Selects a destination using the item description and local disposal rules. |
 | Chalk Model Gateway (optional prerecorded path) | Routes unknown-item vision and Jev calls through configured provider connections; records gateway requests, latency, token usage and separate local cache counts. See [setup and verification](docs/chalk.md). |
 | FastSAM and the item tracker | Supports the slower analysis path without blocking announcements. |

@@ -10,6 +10,15 @@ from recyclone_worker import cli, entry
 from recyclone_worker.tracking import Track
 
 
+@pytest.mark.parametrize("prepared", [False, True])
+def test_live_and_prerecorded_guides_default_to_claude(monkeypatch, prepared):
+    seen = []
+    monkeypatch.setattr(cli, "cmd_guide", lambda args, parts: seen.append(args) or 0)
+    argv = ["guide", "--source", "clip.mp4" if prepared else "0", "--area", "0,0,100,100"]
+    assert cli.main(argv + (["--prepared"] if prepared else [])) == 0
+    assert seen[0].namer == "claude" and seen[0].prepared is prepared
+
+
 @pytest.fixture(autouse=True)
 def simple_entry(monkeypatch):
     monkeypatch.setattr(entry, "throw_score", lambda h, roi: 0.9 if roi[0] <= h[-1][0] <= roi[0] + roi[2] and roi[1] <= h[-1][1] <= roi[1] + roi[3] else 0.0)

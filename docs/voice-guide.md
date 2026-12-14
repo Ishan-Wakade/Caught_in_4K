@@ -117,8 +117,8 @@ these bins." Not sure: "Trash. This item should be placed in trash because we ar
 
 Jolie's page runs YOLO11n-pose + CLIP in the browser. Opened with the demo key (`/camera#key=<GUIDE_TOKEN>`) it also
 uses the full model: every held item's hand crops (every head blacked out, then any face MediaPipe still finds; no face
-detector = nothing is sent) go to `/api/guide/identify` (DeepSeek + Jev). CLIP's catalog answer shows at once; the
-server's answer replaces it (~1.2 s) and is what gets spoken; tap "Sound on" once for the ElevenLabs voice (the
+detector = nothing is sent) go to `/api/guide/identify` (Claude Haiku 5.5 + Jev). CLIP's catalog answer shows at once; the
+server's answer replaces it when ready and is what gets spoken; tap "Sound on" once for the ElevenLabs voice (the
 browser's own voice if ElevenLabs fails). No server answer within 4 s -> CLIP's answer, else trash. Without the key the
 page is unchanged (CLIP only). The label under the banner says who answered.
 

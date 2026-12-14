@@ -2,7 +2,7 @@
 /**
  * Voice guide on a phone: the phone is the "surveillance camera", runs the skeleton and face models itself
  * (MediaPipe, in the browser), and speaks "<Bin>. <explanation>" when a person with waste walks up to the bins.
- * Item naming runs on the server (/api/guide/identify: DeepSeek + Jev); speech via /api/guide/speak (ElevenLabs),
+ * Item naming runs on the server (/api/guide/identify: Claude + Jev); speech via /api/guide/speak (ElevenLabs),
  * falling back to the phone's own voice. Hand crops leave the phone only with every head and face blacked out.
  */
 import { FaceDetector, FilesetResolver, PoseLandmarker } from "@mediapipe/tasks-vision";

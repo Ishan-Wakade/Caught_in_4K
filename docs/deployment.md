@@ -19,13 +19,33 @@ runtime environment variables remain managed in Vercel. Its root directory is
 uploads the exact pushed commit's tracked source and lets Vercel build it using the
 current production configuration. No local `.env` files are uploaded.
 
-The voice guide reads `DEEPSEEK_API_KEY` and `TYPESAFE_API_KEY` on the server.
+The voice guide reads `ANTHROPIC_API_KEY` (Claude Haiku 5.5 by default) and `TYPESAFE_API_KEY` on the server.
 Store their values as encrypted Vercel production environment variables. Copies
 are also saved as repository Actions secrets under the same names; Actions secrets
 are not automatically exposed to the deployed application or synchronized to
 Vercel. When rotating either key, update both secret stores and redeploy production.
 Only empty placeholders belong in `.env.example`; neither key is a `NEXT_PUBLIC_`
 variable. The guide separately requires `GUIDE_TOKEN` for request authorization.
+
+Generate a password with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`
+and save it as an encrypted, server-only `GUIDE_TOKEN` in Vercel. Redeploy after changing
+runtime environment variables. On the demo browser open
+`https://caught-in-4k-app.vercel.app/camera#key=<GUIDE_TOKEN>` once. The page removes
+the fragment from the address bar and saves the password in that browser's local storage.
+Fragments are not sent in HTTP requests. Subsequent identify and speech requests carry
+`x-guide-token`; missing or wrong tokens get 401, and an unconfigured server gets 503
+before any provider call. Keep this link private. To disable the paid path in a browser,
+open `/camera#key=`; to rotate access, change the Vercel token and redeploy.
+
+Without the password, `/camera` uses its on-device catalog and makes no paid guide calls.
+Both paid endpoints share limits of 120 requests per client address per minute and
+600 requests per minute overall **per server instance**. These in-memory limits reset
+on cold starts and do not form a deployment-wide spending cap. Authentication is the
+access boundary. Speech accepts only fixed catalog/default messages or signed server
+messages. `ELEVENLABS_API_KEY` and `ELEVENLABS_VOICE_ID` enable paid speech; absent or
+failing ElevenLabs falls back to the browser's voice. `GUIDE_CLAUDE_MODEL` optionally
+overrides the live web model. The worker defaults to Claude Haiku 5.5 live and Sonnet
+5.5 with `--prepared`; `worker/scripts/demo.sh` also selects Claude through Chalk.
 
 Deployments are serialized to keep an older run from overwriting a newer one.
 Vercel's CLI waits for the build; a failed build fails the workflow. A final request

@@ -12,8 +12,8 @@ The root README describes the intended finished product. Inspect implementation 
 
 - Recognize a person carrying an item, identify its product type, and announce the correct destination early enough to affect their choice.
 - Mark **one bin area for the entire set of bins**. Separate boxes for each bin are not required.
-- Chalk integration, bin overlays and render changes are restricted to the prerecorded `--prepared` workflow. Keep live model providers, tracking, speech and rendering unchanged; use the separate `prepared_*` adapters. See `docs/chalk.md` and `docs/bin-overlays.md`.
-- The prerecorded demo script defaults to Claude Sonnet 5.5 through Chalk, with Jev also routed through Chalk. DeepSeek is no longer selected by that script; this decision does not change the live model.
+- Chalk integration, bin overlays and render changes are restricted to the prerecorded `--prepared` workflow. Use the separate `prepared_*` adapters for Chalk and rendering; Claude is the default vision provider for both live and prerecorded identification. See `docs/chalk.md` and `docs/bin-overlays.md`.
+- The prerecorded demo script defaults to Claude Sonnet 5.5 through Chalk, with Jev also routed through Chalk. DeepSeek is no longer selected by that script; the live browser and worker guides also default to Claude Haiku 5.5.
 - Record items brought to the bin area, their categories, and the guidance given. This design does not establish which individual bin an item actually entered.
 - Keep transient person tracks for approach and cooldown logic; do not identify people.
 - The old demo centered on manager messages, Grok bin illustrations, fullness alerts, and six disposal scenarios is superseded. Do not maintain or extend that demo as part of this roadmap unless the user requests it.
@@ -28,11 +28,11 @@ The root README describes the intended finished product. Inspect implementation 
 
 ## Model and timing
 
-Retain YOLO11n-pose, FastSAM, CLIP, DeepSeek, and Jev, using each where it helps the current workflow:
+Retain YOLO11n-pose, FastSAM, CLIP, Claude (DeepSeek optional), and Jev, using each where it helps the current workflow:
 
 - **Fast announcement path:** YOLO11n-pose locates people and hands; CLIP evaluates hand crops against text descriptions and store references. Start identification as soon as an item is visible, while its carrier is still approaching. Avoid running full-scene segmentation or waiting on a future frame before triggering speech.
 - **Known item:** use the store's approved catalog name and destination, with no network call needed for the decision. Cache its spoken audio at startup.
-- **Unknown item:** send item crops to a swappable vision-language interface: DeepSeek first, Claude next. Describe the generic type, then use Jev with the site's official local rules to select a destination. Start requests early and keep them off the frame-processing critical path. Cache answers by item type and relevant rule context. Cached suggestions are not manager approval; only approved types join the known catalog.
+- **Unknown item:** send item crops to a swappable vision-language interface: Claude by default, DeepSeek as an explicit worker option. Describe the generic type, then use Jev with the site's official local rules to select a destination. Start requests early and keep them off the frame-processing critical path. Cache answers by item type and relevant rule context. Cached suggestions are not manager approval; only approved types join the known catalog.
 - **Approach:** estimate when a person holding waste will reach the bin area. The proposed method is a one-time floor homography from four known points, using ankle positions to estimate floor distance and speed. The initial 2.5-second trigger lead time is provisional. Depth Anything V2 small is a proposed fallback when the floor is unavailable; full room reconstruction is not required.
 - **Slower recording:** FastSAM and the existing item tracker can support offline analysis. Do not make them block the spoken guidance or imply offline results demonstrate real-time operation.
 - **Voice:** use one provider interface, initially the operating system's built-in voice. Pre-generate catalog speech; synthesize new explanations when needed. Announce once per person per visit, with a measured cooldown.

@@ -12,7 +12,7 @@ function make(result: () => Promise<Asked>, sayTrash = true) {
   return { a: new Assist(identify, sayTrash), identify };
 }
 
-describe("Assist (CLIP first, then DeepSeek + Jev on the held item)", () => {
+describe("Assist (CLIP first, then Claude + Jev on the held item)", () => {
   it("asks with the first crop, then shows and speaks the server's signed answer once", async () => {
     const { a, identify } = make(async () => ({ message: CUP, source: "llm", sig: "ab" }));
     const crop = vi.fn(() => [JPEG]);

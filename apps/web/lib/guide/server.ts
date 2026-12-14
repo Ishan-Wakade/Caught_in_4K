@@ -1,7 +1,7 @@
 /**
  * Voice-guide API handlers (routes: app/api/guide/identify, app/api/guide/speak).
  * Both require the demo token (x-guide-token, env GUIDE_TOKEN; not configured -> 503, fail closed). Provider keys
- * (DEEPSEEK_API_KEY, TYPESAFE_API_KEY, ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID) stay on the server. The speech
+ * (ANTHROPIC_API_KEY, TYPESAFE_API_KEY, ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID) stay on the server. The speech
  * route only voices a validated bin message, so the ElevenLabs credit cannot be used to say arbitrary text.
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -69,7 +69,7 @@ async function json(request: Request, limit = MAX_CROPS * MAX_CROP_CHARS + 10_00
 
 /** Server-only secret for signing the messages /identify produced (only those, and the fixed default, are voiced). */
 function speakSecret(): string {
-  const s = process.env.GUIDE_SPEAK_SECRET || process.env.ELEVENLABS_API_KEY || process.env.DEEPSEEK_API_KEY;
+  const s = process.env.GUIDE_SPEAK_SECRET || process.env.ELEVENLABS_API_KEY || process.env.ANTHROPIC_API_KEY;
   if (!s) throw new HttpError(503, "voice guide is not configured");
   return `guide-speak|${s}`;
 }
@@ -118,8 +118,9 @@ export async function handleIdentify(request: Request, identify: Identify = DEBU
     return err(400, "send 1-3 JPEG data URLs as crops");
   }
   if (crops.some((c: string) => c.length > MAX_CROP_CHARS)) return err(413, "crop too large");
-  const keys = { deepseek: process.env.DEEPSEEK_API_KEY ?? "", jev: process.env.TYPESAFE_API_KEY ?? "" };
-  if (!keys.deepseek) return err(503, "DEEPSEEK_API_KEY is not configured");
+  const keys: Keys = { anthropic: process.env.ANTHROPIC_API_KEY ?? "", jev: process.env.TYPESAFE_API_KEY ?? "" };
+  if (process.env.GUIDE_CLAUDE_MODEL) keys.model = process.env.GUIDE_CLAUDE_MODEL;
+  if (!keys.anthropic) return err(503, "ANTHROPIC_API_KEY is not configured");
   const r = await identify(crops as string[], keys);
   // A new/unrecognized item just got a Jev-suggested destination — log it for manager review.
   // Fire-and-forget: a DB hiccup must never delay or break the spoken response.

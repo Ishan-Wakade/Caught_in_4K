@@ -1,16 +1,16 @@
 /**
  * Server side of the voice guide: what is the person holding, and which bin? Same flow as the worker
- * (worker/recyclone_worker/namer.py + generic.py): two DeepSeek calls in parallel on the item crops (catalog pick,
- * and a generic description incl. "is anything held"), then Jev under the city's rules for items not in the catalog.
+ * (worker/recyclone_worker/claude_namer.py + generic.py): one Claude call on the item crops returns a catalog pick
+ * and a generic description incl. "is anything held", then Jev under the city's rules for items not in the catalog.
  * Crops arrive already face-redacted by the phone. Keys stay on the server. Any provider failure -> trash.
  */
 import siteJson from "../../../../contracts/fixtures/demo-site.json";
 import { CATALOG_IDS, defaultTrash, fromCatalog, fromSuggestion, unsureSuggestion, type GuideMessage } from "./message";
 import { LOCAL_RULES, RULES_SOURCE } from "./rules";
 
-export type Keys = { deepseek: string; jev: string };
+export type Keys = { anthropic: string; jev: string; model?: string };
 /**
- * source "unclear": DeepSeek could not see what it is (blurry, or covered by the face blackout): worth another look.
+ * source "unclear": Claude could not see what it is (blurry, or covered by the face blackout): worth another look.
  * `name`/`confidence` are only set for source "llm" — what it was, and how sure Jev's destination suggestion was; the
  * dashboard logs it as a new-item sighting.
  */
@@ -22,7 +22,8 @@ export type Result = {
 };
 type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<Response>;
 
-const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
+const CLAUDE_URL = "https://api.anthropic.com/v1/messages";
+export const DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5";
 const JEV_URL = "https://api.typesafe.ai/v1/systemone";
 const TIMEOUT_MS = 8000;
 
@@ -48,7 +49,7 @@ Describe the object generically, for deciding which waste bin it belongs in:
 Answer JSON only: {"holding": true, "name": "...", "material": "...", "form": "...", "condition": "...", "hazardous": false}`;
 
 /**
- * DeepSeek's generic description -> the catalog's generic kind, whose bin the local rules already decide (bins.json), so
+ * The vision description -> the catalog's generic kind, whose bin the local rules already decide (bins.json), so
  * Jev is only asked about items the catalog does not cover (17 Oct: Jev called snack wrappers "special" at 57%).
  * By form, then material where the bin depends on it. Bags and boxes are left to Jev (a grocery bag or a clean shipping
  * box is not a chip bag or a takeout box).
@@ -65,7 +66,7 @@ const KIND_BY_FORM: Record<string, string | Record<string, string>> = {
 };
 
 /**
- * The two DeepSeek calls see the same crops; when the unsure one (catalog confidence < 0.5) describes something else
+ * The catalog pick and generic description see the same crops; when the unsure pick (confidence < 0.5) describes something else
  * than the generic one names, neither is trusted (17 Oct: "paper wrapper or packet" vs "packaging box" -> recycling;
  * "cup lid" vs "phone" -> none). Agreeing = the generic form or a word of its name appears in the other description.
  */
@@ -101,13 +102,50 @@ async function post(fetchFn: Fetch, url: string, key: string, body: object): Pro
   return res.json();
 }
 
-async function deepseek(fetchFn: Fetch, key: string, prompt: string, crops: string[]): Promise<any> {
-  const r = await post(fetchFn, DEEPSEEK_URL, key, {
-    model: "deepseek-flash", temperature: 0, max_tokens: 800, response_format: { type: "json_object" },
-    thinking: { type: "disabled" },
-    messages: [{ role: "user", content: [{ type: "text", text: prompt }, ...crops.map((url) => ({ type: "image_url", image_url: { url } }))] }],
+const string = { type: "string" };
+const VISION_SCHEMA = {
+  type: "object", additionalProperties: false, required: ["catalog", "generic"],
+  properties: {
+    catalog: {
+      type: "object", additionalProperties: false,
+      required: ["catalog_item_id", "what", "material", "brand_visible", "confidence"],
+      properties: { catalog_item_id: { anyOf: [string, { type: "null" }] }, what: string, material: string,
+        brand_visible: { anyOf: [string, { type: "null" }] }, confidence: { type: "number" } },
+    },
+    generic: {
+      type: "object", additionalProperties: false,
+      required: ["holding", "name", "material", "form", "condition", "hazardous"],
+      properties: { holding: { type: "boolean" }, name: string, material: string, form: string, condition: string,
+        hazardous: { type: "boolean" } },
+    },
+  },
+};
+
+async function claude(fetchFn: Fetch, keys: Keys, crops: string[]): Promise<any> {
+  const model = keys.model || DEFAULT_CLAUDE_MODEL;
+  const r = await fetchFn(CLAUDE_URL, {
+    method: "POST",
+    headers: { "x-api-key": keys.anthropic, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    body: JSON.stringify({
+      model, max_tokens: 800,
+      ...(model === "claude-haiku-5-5" ? { thinking: { type: "disabled" } } : {}),
+      output_config: { format: { type: "json_schema", schema: VISION_SCHEMA } },
+      messages: [{ role: "user", content: [
+        ...crops.map((url) => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: url.split(",")[1] } })),
+        { type: "text", text: `Return one JSON object with "catalog" and "generic" fields. Black rectangles are redacted faces, never objects.\nCatalog field:\n${CATALOG_PROMPT(crops.length)}\nGeneric field:\n${GENERIC_PROMPT(crops.length)}` },
+      ] }],
+    }),
   });
-  return JSON.parse(r.choices[0].message.content);
+  if (!r.ok) throw new Error(`Claude HTTP ${r.status}`);
+  const response = await r.json();
+  if (response.stop_reason !== "end_turn") throw new Error("Claude did not finish identification");
+  const text = response.content?.find((block: { type: string }) => block.type === "text")?.text;
+  const answer = JSON.parse(text);
+  if (!answer.catalog || !answer.generic || typeof answer.generic.holding !== "boolean") {
+    throw new Error("Invalid Claude identification");
+  }
+  return answer;
 }
 
 async function jev(fetchFn: Fetch, key: string, item: object): Promise<{ choice: string; confidence: number }> {
@@ -123,11 +161,8 @@ async function jev(fetchFn: Fetch, key: string, item: object): Promise<{ choice:
 export async function identify(crops: string[], keys: Keys, fetchFn: Fetch = fetch as unknown as Fetch,
   trace: (step: object) => void = () => {}): Promise<Result> {
   try {
-    const [cat, gen] = await Promise.all([
-      deepseek(fetchFn, keys.deepseek, CATALOG_PROMPT(crops.length), crops),
-      deepseek(fetchFn, keys.deepseek, GENERIC_PROMPT(crops.length), crops),
-    ]);
-    trace({ deepseek_catalog: cat, deepseek_generic: gen });
+    const { catalog: cat, generic: gen } = await claude(fetchFn, keys, crops);
+    trace({ claude_catalog: cat, claude_generic: gen });
     if (gen && gen.holding === false) return { message: null, source: "nothing_held" };
     if (cat && typeof cat.catalog_item_id === "string" && CATALOG_IDS.includes(cat.catalog_item_id)) {
       return { message: fromCatalog(cat.catalog_item_id), source: "catalog" };

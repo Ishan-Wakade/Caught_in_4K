@@ -21,7 +21,7 @@ jobs:
       VERCEL_PROJECT_ID: prj_YGyfbc4nGLRhbUlKlxkLnRQVjkyT
       VERCEL_TOKEN: ${{ secrets.VERCEL_DEPLOY_TOKEN }}
       # Optional: the live camera's Claude key, passed to the deployment's runtime when the repository has it as a
-      # secret (Vercel project env works too). Without it /api/model/* answers 503 "ANTHROPIC_API_KEY is not configured".
+      # secret (Vercel project env works too). Without it /api/guide/identify answers 503 "ANTHROPIC_API_KEY is not configured".
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
       - name: Check out the pushed commit

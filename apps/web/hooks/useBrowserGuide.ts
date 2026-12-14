@@ -28,7 +28,7 @@ export function usePageVisible(): boolean {
 let engineLoad: Promise<GuideEngine> | null = null;
 let faceLoad: Promise<FaceFinder | null> | null = null;
 
-/** The server path, with the demo key: DeepSeek + Jev identify the held item (from face-redacted crops only). */
+/** The server path, with the demo key: Claude + Jev identify the held item (from face-redacted crops only). */
 function serverModel(token: string, face: FaceFinder): AssistDeps {
   return {
     identify: async (crops) => {

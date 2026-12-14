@@ -1,35 +1,38 @@
 import { describe, expect, it } from "vitest";
 import { catalogKind, disagree, identify } from "./identify";
 
-type Call = { url: string; body: any };
+type Call = { url: string; body: any; headers: Record<string, string> };
 
 function fakeFetch(answers: { catalog: object; generic: object; jev?: object; fail?: boolean }, calls: Call[]) {
-  return async (url: string, init: { body: string }) => {
+  return async (url: string, init: { body: string; headers: Record<string, string> }) => {
     const body = JSON.parse(init.body);
-    calls.push({ url, body });
+    calls.push({ url, body, headers: init.headers });
     if (answers.fail) return new Response("down", { status: 500 });
-    if (url.includes("deepseek")) {
-      const text = body.messages[0].content[0].text as string;
-      const ans = text.includes("Describe the object generically") ? answers.generic : answers.catalog;
-      return Response.json({ choices: [{ message: { content: JSON.stringify(ans) } }] });
+    if (url.includes("anthropic")) {
+      return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ catalog: answers.catalog, generic: answers.generic }) }] });
     }
     return Response.json({ answers: { bin: answers.jev } });
   };
 }
 
-const KEYS = { deepseek: "ds", jev: "jv" };
+const KEYS = { anthropic: "ant", jev: "jv" };
 const CROP = "data:image/jpeg;base64,AAAA";
 
-describe("identify (DeepSeek, then Jev for items not in the catalog)", () => {
+describe("identify (Claude, then Jev for items not in the catalog)", () => {
   it("a catalog item is answered from the bin table", async () => {
     const calls: Call[] = [];
     const r = await identify([CROP], KEYS, fakeFetch({ catalog: { catalog_item_id: "item_generic_can", what: "a can", confidence: 0.9 },
       generic: { holding: true, name: "aluminum can", material: "metal", form: "can", condition: "clean", hazardous: false } }, calls) as never);
     expect(r).toEqual({ message: { bin: "recycle", explanation: "aluminum can, placed in recycling" }, source: "catalog" });
     expect(calls.filter((c) => c.url.includes("typesafe"))).toHaveLength(0);
-    const ds = calls.find((c) => c.url.includes("deepseek"))!.body;
-    expect(ds.thinking).toEqual({ type: "disabled" });
-    expect(ds.response_format).toEqual({ type: "json_object" });
+    const vision = calls.filter((c) => c.url.includes("anthropic"));
+    expect(vision).toHaveLength(1);
+    expect(vision[0].headers).toMatchObject({ "x-api-key": "ant", "anthropic-version": "2023-06-01" });
+    expect(vision[0].body.model).toBe("claude-haiku-5-5");
+    expect(vision[0].body.thinking).toEqual({ type: "disabled" });
+    expect(vision[0].body.output_config.format.type).toBe("json_schema");
+    expect(vision[0].body.messages[0].content[0]).toEqual({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: "AAAA" } });
+    expect(calls.some((c) => c.url.includes("deepseek"))).toBe(false);
   });
 
   it("an unknown item goes through Jev with the city's rules", async () => {
@@ -61,7 +64,7 @@ describe("identify (DeepSeek, then Jev for items not in the catalog)", () => {
     expect(calls.some((c) => c.url.includes("typesafe"))).toBe(false);
   });
 
-  it("an object DeepSeek cannot make out is unclear, not a guess, and Jev is not asked", async () => {
+  it("an object Claude cannot make out is unclear, not a guess, and Jev is not asked", async () => {
     const calls: Call[] = [];
     const r = await identify([CROP], KEYS, fakeFetch({ catalog: { catalog_item_id: null, what: "blurry, unclear" },
       generic: { holding: true, name: "unknown", material: "unknown", form: "other", condition: "unknown", hazardous: false },
@@ -70,7 +73,7 @@ describe("identify (DeepSeek, then Jev for items not in the catalog)", () => {
     expect(calls.some((c) => c.url.includes("typesafe"))).toBe(false);
   });
 
-  it("the two DeepSeek answers disagreeing at low confidence is unclear (17 Oct crops)", () => {
+  it("the two Claude answers disagreeing at low confidence is unclear (17 Oct crops)", () => {
     expect(disagree({ name: "product packaging box", form: "box" }, { what: "white paper wrapper or packet", confidence: 0.3 })).toBe(true);
     expect(disagree({ name: "phone", form: "phone" }, { what: "light object with a dark oval hole, possibly a cup lid", confidence: 0.2 })).toBe(true);
     expect(disagree({ name: "snack wrapper", form: "wrapper" }, { what: "Orange snack bag held in hand", confidence: 0.3 })).toBe(false);

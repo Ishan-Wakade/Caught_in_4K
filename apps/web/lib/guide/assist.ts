@@ -1,6 +1,6 @@
 /**
  * The live camera page's bridge to the full model: every held item is sent (face-redacted hand crops) to
- * /api/guide/identify, where DeepSeek names it and Jev picks the bin under the city's rules. One answer per item, shown
+ * /api/guide/identify, where Claude names it and Jev picks the bin under the city's rules. One answer per item, shown
  * and spoken once decided (no switching between guesses): the server's if it answers within CLIP_WAIT_S, else CLIP's
  * catalog answer (on this device). No answer at all in time -> trash (the team's default) -- or, for the live demo
  * (SAY_TRASH_WHEN_UNSURE off), nothing: unsure answers and failures are not shown or spoken. Spoken once per item.
@@ -21,7 +21,7 @@ export const SAY_TRASH_WHEN_UNSURE = false;
 export const GIVE_UP_AFTER_S = 2.0; // 17 Oct: was 4 s; a server answer after this still shows
 /** CLIP knows the item (catalog): wait this long for the server's answer before using CLIP's. Was 0 (17 Oct, a 2 s
  * wait felt slow), but CLIP can only pick a catalog item, so off-catalog items got the nearest one at once: a metal
- * water bottle was "plastic bottle" every time (17 Oct evening). 1.5 s lets DeepSeek + Jev answer first. */
+ * water bottle was "plastic bottle" every time (17 Oct evening). 1.5 s lets Claude + Jev answer first. */
 export const CLIP_WAIT_S = 1.5;
 
 export type Asked = { message: GuideMessage | null; source: string; sig: string | null };

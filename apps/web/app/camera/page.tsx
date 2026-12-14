@@ -14,8 +14,8 @@ import type { BinType } from "@/lib/types";
 const FADE_MS = 200;
 
 const BIN_TYPE: Record<string, BinType> = { recycle: "recycling", compost: "compost", trash: "trash" };
-/** Who answered (shown with ?debug only): CLIP on this device, or DeepSeek + Jev on the server (the full model). */
-const SOURCE: Record<string, string> = { clip: "on-device CLIP", llm: "DeepSeek + Jev", catalog: "DeepSeek", default: "not sure: trash" };
+/** Who answered (shown with ?debug only): CLIP on this device, or Claude + Jev on the server (the full model). */
+const SOURCE: Record<string, string> = { clip: "on-device CLIP", llm: "Claude + Jev", catalog: "Claude", default: "not sure: trash" };
 
 /** ?debug in the URL: also show which model answered. Read after mounting, so the server render matches. */
 function useDebug(): boolean {
@@ -134,7 +134,7 @@ export default function CameraPage() {
       >
         <span className={`h-3 w-3 rounded-full ${dot}`} />
         {statusText(status, people, progress)}
-        {debug && smart ? " · DeepSeek + Jev" : ""}
+        {debug && smart ? " · Claude + Jev" : ""}
       </span>
       {smart ? (
         <button

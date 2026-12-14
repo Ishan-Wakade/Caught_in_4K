@@ -24,7 +24,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .categories import ITEM_PROMPTS
+from .categories import ITEM_PROMPTS, ensemble_text_embeddings
+from .identify import Gallery
 from .site import CONTRACTS
 
 WORKER = Path(__file__).resolve().parents[1]
@@ -267,13 +268,33 @@ def in_box(pt, box, margin=BIN_MARGIN) -> bool:
 class Scorer:
     """CLIP zero-shot: P(item) vs background, and the item's category (bin rule comes from the catalog)."""
 
-    def __init__(self, clip, prompts: dict | None = None):
+    def __init__(self, clip, prompts: dict | None = None, logit_scale: float | None = None,
+                 logit_bias: float | None = None, gallery: Gallery | None = None,
+                 gallery_weight: float = 0.35, ensemble_templates: bool = False):
+        if not 0 <= gallery_weight <= 1:
+            raise ValueError("gallery_weight must be between 0 and 1")
+        self.backend_name = getattr(clip, "backend_name", "clip")
+        self.gallery_weight = gallery_weight
         prompts = ITEM_PROMPTS if prompts is None else prompts
         self.cats = list(prompts)
         flat = [(c, p) for c in self.cats for p in prompts[c]]
         self.item_owner = np.array([self.cats.index(c) for c, _ in flat])
-        self.item_text = clip.texts([p for _, p in flat])
-        self.bg_text = clip.texts(BACKGROUND)
+        def encode(texts):
+            return ensemble_text_embeddings(clip, texts) if ensemble_templates else clip.texts(texts)
+
+        self.item_text = encode([p for _, p in flat])
+        self.bg_text = encode(BACKGROUND)
+        self.logit_scale = getattr(clip, "recommended_logit_scale", 100.0) if logit_scale is None else logit_scale
+        self.logit_bias = getattr(clip, "logit_bias", 0.0) if logit_bias is None else logit_bias
+        self.sigmoid = getattr(clip, "uses_sigmoid", False)
+        self.references = {}
+        if gallery is not None and gallery.ids and gallery_weight:
+            if gallery.vecs.shape[1] != self.item_text.shape[1]:
+                raise ValueError("gallery and embedder dimensions differ")
+            ids = np.asarray(gallery.ids)
+            for k, cid in enumerate(self.cats):
+                if cid in gallery.ids:
+                    self.references[k] = gallery.vecs[ids == cid]
 
     def __call__(self, emb: np.ndarray):
         e = emb.astype(np.float32)
@@ -281,8 +302,16 @@ class Scorer:
         per_cat = np.full((len(e), len(self.cats)), -1.0, np.float32)
         for k in range(len(self.cats)):
             per_cat[:, k] = si[:, self.item_owner == k].max(1)
-        logits = 100 * np.concatenate([per_cat, sb], 1)
-        p = np.exp(logits - logits.max(1, keepdims=True))
+        for k, refs in self.references.items():
+            best = (e @ refs.T).max(axis=1)
+            per_cat[:, k] += self.gallery_weight * (best - per_cat[:, k])
+        logits = self.logit_scale * np.concatenate([per_cat, sb], 1)
+        if self.sigmoid:
+            p = 1 / (1 + np.exp(-np.clip(logits + self.logit_bias, -80, 80)))
+        else:
+            # A common bias cancels in softmax. Bias item logits relative to background.
+            logits[:, :len(self.cats)] += self.logit_bias
+            p = np.exp(logits - logits.max(1, keepdims=True))
         p /= p.sum(1, keepdims=True)
         p_item = p[:, :len(self.cats)].sum(1)
         return p_item, p[:, :len(self.cats)]

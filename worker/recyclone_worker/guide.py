@@ -9,6 +9,7 @@ bins (team: trash is the default when very uncertain). One announcement per pers
 import json
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import cv2
@@ -78,7 +79,9 @@ class YoloPoseTracker:
 
 class Guide:
     def __init__(self, pose_tracker, watcher, approach: Approach, voice, log_path: Path | None = None,
-                 area: BinArea | None = None, homography=None):
+                 area: BinArea | None = None, homography=None, dashboard_sink=None):
+        self.dashboard_sink = dashboard_sink
+        self.last_heartbeat = -float("inf")
         self.pose, self.watcher, self.approach, self.voice = pose_tracker, watcher, approach, voice
         self.log_path, self.area, self.homography = (Path(log_path) if log_path else None), area or approach.area, homography
         self.pending: dict[int, float] = {}       # track_id -> time the trigger fired, answer not ready yet
@@ -97,6 +100,12 @@ class Guide:
 
     def step(self, idx: int, t: float, frame) -> list[dict]:
         """Announcements made at this frame."""
+        if self.dashboard_sink is not None and t - self.last_heartbeat >= 15:
+            self.last_heartbeat = t
+            try:
+                self.dashboard_sink.send_heartbeat(self.fps)
+            except Exception as exc:
+                print(f"dashboard heartbeat failed ({type(exc).__name__})", file=sys.stderr)
         self.people = self.pose(frame)
         made = []
         if hasattr(self.watcher, "set_heads"):  # every person's head is blanked in crops that leave the device
@@ -184,6 +193,18 @@ class Guide:
         self.voice.speak(text, t)
         a = {"t": round(t, 3), "frame": idx, "track_id": int(tid), "message": message, "spoken": text, "source": source,
              "waited_s": round(t - fired, 3)}
+        if source != "default" and hasattr(self.watcher, "answer_detail"):
+            detail = self.watcher.answer_detail(tid, t)
+            if detail and detail["message"] == message:
+                a.update({key: detail[key] for key in ("confidence", "margin", "model_backend") if key in detail})
+                if source == "catalog" and hasattr(self.watcher, "catalog_id"):
+                    a["item_id"] = self.watcher.catalog_id(tid)
+        if self.dashboard_sink is not None:
+            a["announced_at"] = datetime.now(UTC).isoformat()
+            try:
+                self.dashboard_sink.emit(a.copy())
+            except Exception as exc:
+                print(f"dashboard announcement failed ({type(exc).__name__})", file=sys.stderr)
         self.said.append(a)
         if self.log_path:
             with self.log_path.open("a") as f:

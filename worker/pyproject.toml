@@ -27,3 +27,7 @@ allow-direct-references = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[project.optional-dependencies]
+openclip = ["open-clip-torch"]
+siglip = ["transformers>=4.38", "sentencepiece"]

@@ -17,8 +17,9 @@ GENERIC_PROMPTS: dict[str, list[str]] = {
     "item_generic_can": ["an aluminum drink can", "a soda can"],
     "item_generic_glass": ["a glass bottle", "a glass jar"],
     "item_generic_container": ["a plastic takeout container", "a plastic food tray"],
-    "item_generic_box": ["a paper takeout box", "a cardboard burger box", "a paper food box"],
-    "item_generic_paper": ["a sheet of paper", "a flattened cardboard piece", "a crumpled receipt"],
+    "item_generic_box": ["a paper takeout box", "a cardboard burger box", "a cardboard takeout box", "a paper food box"],
+    "item_generic_paper": ["a sheet of paper", "a flattened cardboard piece", "a crumpled receipt",
+                           "a clean cardboard shipping box", "a plain cardboard coffee sleeve"],
     "item_generic_wrapper": ["a snack wrapper", "a chip bag", "a candy wrapper", "a crumpled plastic wrapper"],
     "item_generic_utensil": ["a plastic fork", "a plastic spoon", "plastic cutlery"],
     "item_napkin": ["a paper napkin", "a used tissue"],
@@ -51,6 +52,26 @@ PRODUCT_PARENT: dict[str, str] = {
 }
 
 ITEM_PROMPTS: dict[str, list[str]] = {**PRODUCT_PROMPTS, **GENERIC_PROMPTS}
+
+
+PROMPT_TEMPLATES = ["{p}", "a photo of {p} held in a hand", "a person carrying {p} to a trash bin"]
+MATERIAL_PROMPTS = {
+    "metal": ["aluminum foil", "a metal can"],
+    "paper": ["clean cardboard", "a paper coffee sleeve"],
+    "plastic": ["a plastic bottle cap", "a rigid plastic container"],
+    "glass": ["a glass jar"],
+    "mixed": ["a Tetra Pak drink carton", "a lined paper cup"],
+    "compostable": ["a certified compostable cup"],
+}
+
+
+def ensemble_text_embeddings(embedder, prompts, templates=PROMPT_TEMPLATES):
+    """One unit vector per prompt, averaging its different contexts."""
+    texts = [template.format(p=p) for p in prompts for template in templates]
+    encode = getattr(embedder, "texts", None) or embedder.embed_text
+    vectors = np.asarray(encode(texts), dtype=np.float32)
+    means = vectors.reshape(len(prompts), len(templates), -1).mean(axis=1)
+    return means / np.maximum(np.linalg.norm(means, axis=1, keepdims=True), 1e-12)
 
 
 class CategoryClassifier:

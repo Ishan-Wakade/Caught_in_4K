@@ -1,6 +1,7 @@
 """recyclone-worker: run | enroll | replay-labeled | flush | ... See worker/README.md."""
 
 import argparse
+import hashlib
 import json
 
 import numpy as np
@@ -339,7 +340,14 @@ def cmd_guide(args, make_guide_parts=None) -> int:
 
     homography = np.array(json.loads(Path(args.homography).read_text())) if args.homography else None
     live = args.source.isdigit() or "://" in args.source or args.source.startswith("avf:")
-    table = gm.load_bin_table(Path(args.bins))
+    from .rules_engine import RulesEngine
+
+    rules = RulesEngine(Path(args.rules or args.bins))
+    table = rules.to_bin_table()
+    token = os.environ.get("DASHBOARD_TOKEN") or os.environ.get("WORKER_INGEST_TOKEN")
+    if args.dashboard_url and not (args.site_id and args.camera_id and token):
+        print("--dashboard-url needs --site-id, --camera-id and DASHBOARD_TOKEN or WORKER_INGEST_TOKEN", file=sys.stderr)
+        return 2
     speaker = tunnel = None
     if args.speaker != "mac":  # a second phone plays the voice (recyclone_worker/phone_speaker.py)
         from .phone_speaker import PhoneSpeaker, lan_urls, start_tunnel
@@ -412,9 +420,11 @@ def cmd_guide(args, make_guide_parts=None) -> int:
         pose, watcher = make_guide_parts(args, area)
     else:
         from .guide_identify import ItemWatcher
-        from .items import Clip, Scorer, weight
+        from .embedders import create_embedder
+        from .items import Scorer, weight
 
-        clip = Clip(weight("clip/ViT-B-32.pt"))
+        weights = DEFAULT_CLIP if args.embedder in ("clip", "clip:ViT-B/32") and DEFAULT_CLIP.exists() else None
+        clip = create_embedder(args.embedder, weights=weights)
         namer = advisor = None
         if args.namer in ("claude", "deepseek"):
             from .generic import BinAdvisor
@@ -447,7 +457,8 @@ def cmd_guide(args, make_guide_parts=None) -> int:
         ensure_face_detector()
 
         pose = YoloPoseTracker(weight("yolo11n-pose.pt"))
-        watcher = ItemWatcher(clip.images, Scorer(clip, guide_prompts()), table, namer=namer, advisor=advisor)
+        scorer = Scorer(clip, guide_prompts(), ensemble_templates=True)
+        watcher = ItemWatcher(clip.images, scorer, table, namer=namer, advisor=advisor, rules_engine=rules)
     answers, outcomes, camera_moved = None, {}, False
     if args.prepared:  # prerecorded, store-tuned demo (prepared.py): items identified from the whole clip first
         from .prepared import PreparedWatcher, RecordingPose, ReplayPose, observe_clip, prepare_answers
@@ -502,7 +513,16 @@ def cmd_guide(args, make_guide_parts=None) -> int:
         watcher.last_observed.clear()
         watcher.namer = None
         pose, watcher = ReplayPose(recorded.frames), PreparedWatcher(watcher, answers)
-    guide = Guide(pose, watcher, Approach(area, homography), voice, log_path=Path(args.log), area=area, homography=homography)
+    sink = None
+    if args.dashboard_url:
+        from .dashboard_sink import DashboardAnnouncementSink
+
+        scope = json.dumps([args.dashboard_url, args.site_id, args.camera_id]).encode()
+        outbox = Path(args.log).with_name(f"dashboard-{hashlib.sha256(scope).hexdigest()[:16]}.jsonl")
+        sink = DashboardAnnouncementSink(args.dashboard_url, token, args.site_id, args.camera_id, outbox,
+                                         model_backend=args.embedder.split(":")[0])
+    guide = Guide(pose, watcher, Approach(area, homography), voice, log_path=Path(args.log), area=area,
+                  homography=homography, dashboard_sink=sink)
     guide.openings, guide.outcomes = ([] if camera_moved else openings), outcomes
     guide.draw_area = not camera_moved
     stream = writer = tmp = None
@@ -552,6 +572,8 @@ def cmd_guide(args, make_guide_parts=None) -> int:
     except KeyboardInterrupt:  # Ctrl-C ends a live run: still finish the video and print the numbers
         print("stopped", file=sys.stderr)
     finally:
+        if sink is not None:
+            sink.close()
         if stream:
             stream.stop()
         if writer:
@@ -740,7 +762,12 @@ def main(argv=None, *, make_tracker=None, make_embedder=None, analyze_items=None
     gd.add_argument("--homography", help="optional floor calibration: JSON 3x3 matrix, image pixels -> floor meters")
     gd.add_argument("--namer", choices=["clip", "claude", "deepseek"], default="claude",
                     help="who identifies items CLIP is not sure of: Claude Haiku 5.5 (default), DeepSeek, or CLIP only")
-    gd.add_argument("--local-rules", default=str(WORKER_DIR / "rules/cambridge-ma-2022.md"))
+    gd.add_argument("--local-rules", help="override the provider rules context")
+    gd.add_argument("--embedder", default="clip", help="live guide encoder, e.g. clip:ViT-L/14, openclip:model/pretrained, siglip:model")
+    gd.add_argument("--dashboard-url", help="opt in to announcement uploads using DASHBOARD_TOKEN or WORKER_INGEST_TOKEN")
+    gd.add_argument("--site-id")
+    gd.add_argument("--camera-id")
+    gd.add_argument("--rules", help="municipal JSON rule pack (overrides --bins for the live guide)")
     gd.add_argument("--bins", default=str(WORKER_DIR / "rules/cambridge-ma-2022.bins.json"), help="standard bin per catalog item")
     gd.add_argument("--voice", choices=["auto", "elevenlabs", "say", "silent"], default="auto",
                     help="auto = ElevenLabs when its key is set (~/.config/recyclone/elevenlabs.env), else macOS say")
@@ -811,6 +838,7 @@ def main(argv=None, *, make_tracker=None, make_embedder=None, analyze_items=None
     args = ap.parse_args(argv)
 
     if args.cmd == "guide":
+        args.local_rules = args.local_rules or args.rules or str(WORKER_DIR / "rules/cambridge-ma-2022.md")
         return cmd_guide(args, make_guide_parts)
     if args.cmd == "cameras":
         from .guide import list_cameras

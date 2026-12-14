@@ -16,7 +16,8 @@ const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.1.1/wasm";
 const POSE_MODEL = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task";
 const SILENCE = "data:audio/mp3;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU4Ljc2LjEwMAAAAAAAAAAAAAAA//tQxAADB8AhSmxhIIEVCSiJrDCQBTcu3UrAIwUdkRgQbFAZC1CQEwTJ9mjRvBA4UOLD8nKVOWfh+UlK3z/177OXrfOdKl7pyn3Xf//WreyTRUoAWgBgkOAGbZHBgG1OF6zM82DWbZaUmMBptgQhGjsyYqc9ae9XFz280948NMBWInljyzsNRFLPWdnZGWrddDsjK1unuSrVN9jJsK8KuQtQCtMBjCEtImISdNKJOopIpBFpNSMbIHCSRpRR5iakjTiyzLhchUUBwCgyKiweBv/7UsQbg8isVNoMPMjAAAA0gAAABEVFGmgqK////9bP/6XCykxBTUUzLjEwMKqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq";
 
-type LogLine = { t: number; text: string; source: string; ms?: number };
+type LogLine = { t: number; text: string; source: string; bin?: string; ms?: number };
+type TelemetrySnapshot = { fps: number; poseMs: number; people: number; faceReady: boolean; binCalibrated: boolean };
 
 function useStored(key: string, initial: string): [string, (v: string) => void] {
   const [v, setV] = useState(initial);
@@ -40,6 +41,14 @@ export default function GuideCamera() {
   const [status, setStatus] = useState("Tap Start. Then draw ONE box around all the bins.");
   const [drawing, setDrawing] = useState(false);
   const [log, setLog] = useState<LogLine[]>([]);
+  const [showHud, setShowHud] = useState(false);
+  const [telemetry, setTelemetry] = useState<TelemetrySnapshot>({
+    fps: 0,
+    poseMs: 0,
+    people: 0,
+    faceReady: false,
+    binCalibrated: false,
+  });
   const areaRef = useRef<Box | null>(null);
   const dragRef = useRef<{ x: number; y: number } | null>(null);
   const sessionRef = useRef<GuideSession | null>(null);
@@ -49,7 +58,9 @@ export default function GuideCamera() {
   useEffect(() => {
     // The key travels in the URL fragment (#key=…), which browsers never send to the server; it is stored on this
     // phone and erased from the address bar at once. An old ?key= link still works once and is erased the same way.
-    const k = new URLSearchParams(window.location.hash.slice(1)).get("key") ?? new URLSearchParams(window.location.search).get("key");
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("debug")) setShowHud(true);
+    const k = new URLSearchParams(window.location.hash.slice(1)).get("key") ?? params.get("key");
     if (k) {
       setToken(k);
       window.history.replaceState(null, "", window.location.pathname);
@@ -80,7 +91,7 @@ export default function GuideCamera() {
         });
       }
     });
-    setLog((l) => [{ t: Date.now(), text, source, ms: Math.round(performance.now() - started) }, ...l].slice(0, 6));
+    setLog((l) => [{ t: Date.now(), text, source, bin: m.bin, ms: Math.round(performance.now() - started) }, ...l].slice(0, 10));
   }, [token]);
 
   const capture = useCallback((box: Box, heads: Array<{ box: Box; reliable: boolean }>): string | null =>
@@ -114,7 +125,7 @@ export default function GuideCamera() {
     const canvas = canvasRef.current!;
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
-    let fps = 0, lastT = performance.now(), lastVideoT = -1;
+    let fps = 0, lastT = performance.now(), lastVideoT = -1, lastHudT = 0;
     const t0 = performance.now();
     setRunning(true);
     setStatus(areaRef.current ? "Running." : "Running. Tap 'Set bins' and draw one box around all the bins.");
@@ -123,7 +134,9 @@ export default function GuideCamera() {
       if (video.currentTime !== lastVideoT) {
         lastVideoT = video.currentTime;
         const t = (now - t0) / 1000;
+        const poseStart = performance.now();
         const res = pose.detectForVideo(video, now);
+        const poseMs = performance.now() - poseStart;
         const people = tracker.update(res.landmarks.map((lm) => fromMediaPipe(lm, video.videoWidth, video.videoHeight)), t);
         if (areaRef.current) {
           if (!sessionRef.current || sessionRef.current.area !== areaRef.current) {
@@ -143,6 +156,16 @@ export default function GuideCamera() {
         }
         fps = 0.9 * fps + 0.1 * (1000 / Math.max(1, now - lastT));
         lastT = now;
+        if (now - lastHudT >= 400) {
+          lastHudT = now;
+          setTelemetry({
+            fps: Math.round(fps),
+            poseMs: Math.round(poseMs),
+            people: people.length,
+            faceReady: Boolean(faceRef.current),
+            binCalibrated: Boolean(areaRef.current),
+          });
+        }
         draw(canvas, video, people, areaRef.current, sessionRef.current, camName, fps);
       }
       requestAnimationFrame(loop);
@@ -180,6 +203,13 @@ export default function GuideCamera() {
       <div style={{ padding: 12, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
         {!running && <button onClick={() => start().catch((e) => setStatus(`Could not start: ${e?.message ?? e}`))} style={btn}>Start</button>}
         {running && <button onClick={() => { setDrawing(true); setStatus("Drag one box around all the bins."); }} style={btn}>Set bins</button>}
+        <button
+          type="button"
+          onClick={() => setShowHud((v) => !v)}
+          style={{ ...btn, background: showHud ? "#2563eb" : "#27272a", fontSize: 13, padding: "8px 12px" }}
+        >
+          {showHud ? "Hide Telemetry" : "Telemetry"}
+        </button>
         {!running && (
           <>
             <input placeholder="demo key" value={token} onChange={(e) => setToken(e.target.value)} style={inp} />
@@ -188,9 +218,34 @@ export default function GuideCamera() {
         )}
         <span style={{ opacity: 0.8, fontSize: 14 }}>{status}</span>
       </div>
-      <ul style={{ listStyle: "none", padding: "0 12px", margin: 0, fontSize: 15 }}>
-        {log.map((l) => (
-          <li key={l.t}>🔊 {l.text} <span style={{ opacity: 0.6 }}>({l.source})</span></li>
+      {showHud && (
+        <section
+          aria-label="Model Telemetry HUD"
+          style={{
+            margin: "0 12px 12px",
+            padding: "10px 14px",
+            borderRadius: 10,
+            border: "1px solid #27272a",
+            background: "#09090b",
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))",
+            gap: 10,
+            fontSize: 13,
+          }}
+        >
+          <div><div style={{ opacity: 0.6 }}>Backend</div><strong>MediaPipe GPU + Claude</strong></div>
+          <div><div style={{ opacity: 0.6 }}>FPS / Pose</div><strong>{telemetry.fps} fps · {telemetry.poseMs} ms</strong></div>
+          <div><div style={{ opacity: 0.6 }}>Tracked People</div><strong>{telemetry.people}</strong></div>
+          <div><div style={{ opacity: 0.6 }}>Privacy Guard</div><strong>{telemetry.faceReady ? "Face redaction ON" : "Fail-closed (paused)"}</strong></div>
+          <div><div style={{ opacity: 0.6 }}>Bin Zone</div><strong>{telemetry.binCalibrated ? "Calibrated" : "Not set"}</strong></div>
+        </section>
+      )}
+      <ul style={{ listStyle: "none", padding: "0 12px 16px", margin: 0, fontSize: 15, display: "flex", flexDirection: "column", gap: 6 }}>
+        {log.map((l, idx) => (
+          <li key={`${l.t}-${idx}`} style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <span>🔊 {l.text}</span>
+            <span style={{ opacity: 0.65, fontSize: 12 }}>({l.source}{l.ms != null ? ` · ${l.ms} ms` : ""})</span>
+          </li>
         ))}
       </ul>
     </main>

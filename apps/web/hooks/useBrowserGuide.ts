@@ -121,6 +121,23 @@ function draw(canvas: HTMLCanvasElement, video: HTMLVideoElement, frame: GuideFr
   }
 }
 
+export type GuideAnnouncement = {
+  id: string;
+  at: number;
+  bin: string;
+  item: string;
+  explanation: string;
+  source: string;
+  fallback: boolean;
+};
+
+export type GuideTelemetry = {
+  fps: number;
+  poseMs: number;
+  clipMs: number;
+  backend: Backend | null;
+};
+
 /**
  * The webcam, E's voice-guide model running on it in this browser, and what to show. The camera stream is stopped
  * whenever the tab is hidden or the page is left.
@@ -138,11 +155,15 @@ export function useBrowserGuide(
   const [inView, setInView] = useState(false);
   const [unsure, setUnsure] = useState(false);
   const [backend, setBackend] = useState<Backend | null>(null);
+  const [fps, setFps] = useState(0);
+  const [poseMs, setPoseMs] = useState(0);
+  const [clipMs, setClipMs] = useState(0);
+  const [history, setHistory] = useState<GuideAnnouncement[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [smart, setSmart] = useState(false);
   const [sound, setSound] = useState(false);
   const soundRef = useRef(false);
-  const last = useRef({ people: -1, banner: "", checking: false, inView: false, unsure: false });
+  const last = useRef({ people: -1, banner: "", checking: false, inView: false, unsure: false, telemetryAt: 0, fps: 0 });
 
   /** Browsers only play sound after a click on the page: the "Sound on" button calls this. */
   const enableSound = useCallback(() => {
@@ -191,10 +212,16 @@ export function useBrowserGuide(
         setStatus("live");
 
         const session = new GuideSession(engine, token && face ? serverModel(token, face) : undefined);
+        let prevLoopMs = performance.now();
         while (!stopped) {
           if (video.readyState >= 2 && video.videoWidth) {
             // Always the newest frame: while a step runs, the camera keeps going and the frames in between are skipped.
-            const frame = await session.step(video, performance.now() / 1000);
+            const loopNow = performance.now();
+            const instantFps = 1000 / Math.max(1, loopNow - prevLoopMs);
+            prevLoopMs = loopNow;
+            last.current.fps = last.current.fps ? 0.85 * last.current.fps + 0.15 * instantFps : instantFps;
+
+            const frame = await session.step(video, loopNow / 1000);
             if (stopped) break;
             if (canvasRef.current) draw(canvasRef.current, video, frame, engine.data.constants.item_p);
             if (say && soundRef.current) frame.speak.forEach(say);
@@ -203,9 +230,30 @@ export function useBrowserGuide(
             if (frame.checking !== last.current.checking) setChecking((last.current.checking = frame.checking));
             if (frame.inView !== last.current.inView) setInView((last.current.inView = frame.inView));
             if (frame.unsure !== last.current.unsure) setUnsure((last.current.unsure = frame.unsure));
+            if (loopNow - last.current.telemetryAt >= 350) {
+              last.current.telemetryAt = loopNow;
+              setFps(Math.round(last.current.fps));
+              setPoseMs(Math.round(frame.poseMs));
+              setClipMs(Math.round(frame.clipMs));
+            }
             if (key !== last.current.banner) {
               last.current.banner = key;
               setBanner(frame.banner);
+              if (frame.banner) {
+                const b = frame.banner;
+                setHistory((prev) => [
+                  {
+                    id: `${Date.now()}-${prev.length}`,
+                    at: Date.now(),
+                    bin: b.message.bin,
+                    item: b.message.explanation.split(",")[0]?.trim() || b.message.explanation,
+                    explanation: b.message.explanation,
+                    source: b.source ?? "unknown",
+                    fallback: b.fallback,
+                  },
+                  ...prev,
+                ].slice(0, 10));
+              }
             }
           }
           await new Promise((r) => requestAnimationFrame(r));
@@ -227,9 +275,29 @@ export function useBrowserGuide(
       setChecking(false);
       setInView(false);
       setUnsure(false);
-      last.current = { people: -1, banner: "", checking: false, inView: false, unsure: false };
+      setFps(0);
+      setPoseMs(0);
+      setClipMs(0);
+      last.current = { people: -1, banner: "", checking: false, inView: false, unsure: false, telemetryAt: 0, fps: 0 };
     };
   }, [active, videoRef, canvasRef]);
 
-  return { status, progress, people, banner, inView, checking, unsure, backend, error, smart, sound, enableSound };
+  return {
+    status,
+    progress,
+    people,
+    banner,
+    inView,
+    checking,
+    unsure,
+    backend,
+    fps,
+    poseMs,
+    clipMs,
+    history,
+    error,
+    smart,
+    sound,
+    enableSound,
+  };
 }

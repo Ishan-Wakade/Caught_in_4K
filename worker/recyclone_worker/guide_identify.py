@@ -1,15 +1,7 @@
-"""What is this person carrying? Decided early, while they walk, so the answer is ready when they reach the bins.
+"""Causal identification with quality-weighted, decaying votes and redacted background naming.
 
-Per person track: the boxes around each hand (items.hand_scan) are embedded with CLIP, and the crop CLIP thinks most
-likely holds an item is used: if it is an item (p_item >= 0.5), it adds its catalog-category probabilities to the
-person's votes. "Holding" needs HOLD_CONFIRM of the
-last HOLD_RECENT looks to see an item and ends after HOLD_WINDOW_S without one, so one odd frame does not flip it.
-The first answer is kept for the visit (no switching between guesses). Up to 3 crops of the item, >= 0.5 s apart, are
-kept for the LLM.
-- Catalog item: the top category has >= KNOWN_P of the votes over >= MIN_VOTES crops -> answered from the bin table,
-  no network. Votes split between a product and its generic kind (PRODUCT_PARENT, same bin) count for the generic kind.
-- Otherwise, once CLIP has voted MIN_VOTES times and MIN_CROPS crops exist: ONE background job per person: DeepSeek picks a catalog item (-> table), or
-  describes it -> generic type -> Jev -> message. Any failure leaves no answer; the guide then says trash on arrival.
+Lock the first answer for a visit, except that special disposal always takes precedence.
+Confidence and margin describe visual vote shares, not measured accuracy.
 """
 
 import sys
@@ -23,14 +15,15 @@ import numpy as np
 from . import guide_message as gm
 from .generic import for_event, generic_type
 from .categories import ITEM_PROMPTS, PRODUCT_PARENT
-from .items import hand_scan
+from .crop_quality import assess_crop_quality, hand_scan_multiscale
+from .rules_engine import RulesEngine
 
-# Dangerous items the catalog never has: CLIP may vote for them, and then the item always goes to the LLM path
-# (never answered from the catalog), so a battery is never told "recycle" because it looked like a can.
+# Hazard votes use local special-disposal rules even if no outbound crop is available.
 HAZARD_PROMPTS = {
-    "hazard:battery": ["a battery", "a lithium battery", "a AA battery"],
-    "hazard:electronics": ["a phone", "a charging cable", "a small electronic device", "an e-cigarette vape"],
-    "hazard:chemical": ["a can of paint", "a bottle of chemicals", "a propane canister", "an aerosol spray can"],
+    "hazard:sharps": ["a hypodermic needle", "a used syringe", "medical sharps"],
+    "hazard:battery": ["a battery", "a lithium battery", "an AA battery", "a lithium-ion battery pack"],
+    "hazard:electronics": ["a phone", "a charging cable", "a small electronic device", "an e-cigarette vape", "a light bulb"],
+    "hazard:chemical": ["a can of paint", "a bottle of chemicals", "a propane canister", "an aerosol spray can", "a solvent bottle"],
 }
 FACE_KPS = (0, 1, 2, 3, 4)  # nose, eyes, ears
 FACE_KP_MIN = 0.05          # fail closed: blank even face points the pose model is unsure about
@@ -129,7 +122,11 @@ def _redact(crop: np.ndarray, x0: int, y0: int, heads: list) -> np.ndarray | Non
             return None
         if touches:
             cv2.rectangle(crop, (int(hx0) - x0, int(hy0) - y0), (int(hx1) - x0, int(hy1) - y0), (0, 0, 0), -1)
-    for fx, fy, fw, fh in detect_faces(crop):
+    try:
+        faces = detect_faces(crop)
+    except Exception:
+        return None  # detector failure must never release an unredacted crop
+    for fx, fy, fw, fh in faces:
         cv2.rectangle(crop, (fx, fy), (fx + fw, fy + fh), (0, 0, 0), -1)
     return crop
 
@@ -139,6 +136,9 @@ def guide_prompts() -> dict:
     return {**ITEM_PROMPTS, **HAZARD_PROMPTS}
 
 
+DECAY_HALF_LIFE_S = 2.0
+MIN_MARGIN = 0.12
+HAZARD_OVERRIDE_P = 0.30
 ITEM_P = 0.5        # CLIP P(item) for a hand crop to count as holding something
 KNOWN_P = 0.6       # share of category votes needed to answer from the catalog without the LLM
 MIN_VOTES = 3       # crops voting before a catalog answer
@@ -155,7 +155,11 @@ class _Person:
     def __init__(self, n_cats: int):
         self.votes = np.zeros(n_cats, np.float64)
         self.n_votes = 0
-        self.crops: list[tuple[float, float, np.ndarray]] = []  # (t, p_item, crop)
+        self.last_vote = None
+        self.last_sharp = -1e9
+        self.confidence = self.margin = 0.0
+        self.item_id = None
+        self.crops: list[tuple[float, float, np.ndarray]] = []  # (t, p_item * quality, crop)
         self.last_held = -1e9
         self.recent: deque[bool] = deque(maxlen=HOLD_RECENT)
         self.confirmed = False
@@ -164,10 +168,14 @@ class _Person:
 
 
 class ItemWatcher:
-    def __init__(self, embed, scorer, table: dict, namer=None, advisor=None, executor: Executor | None = None):
+    def __init__(self, embed, scorer, table: dict, namer=None, advisor=None, executor: Executor | None = None,
+                 rules_engine: RulesEngine | None = None):
         """embed(list[crop]) -> embeddings; scorer(emb) -> (p_item[n], p_cat[n, cats]) with scorer.cats."""
         self.embed, self.scorer, self.table = embed, scorer, table
         self.namer, self.advisor = namer, advisor
+        self.rules_engine = rules_engine
+        entries = rules_engine.list_items() if rules_engine else ()
+        self.special = {entry.item_id: entry for entry in entries if entry.bin == "none"}
         self.executor = executor or ThreadPoolExecutor(max_workers=2)
         self.people: dict[int, _Person] = {}
         self.last_observed: dict[int, float] = {}
@@ -182,7 +190,7 @@ class ItemWatcher:
         self.last_observed[track_id] = t
         h, w = frame.shape[:2]
         crops, origins = [], []
-        for b in hand_scan(kp, w, h):
+        for b in hand_scan_multiscale(kp, w, h):
             x0, y0, x1, y1 = (int(v) for v in b)
             if x1 > x0 + 4 and y1 > y0 + 4:
                 crops.append(frame[y0:y1, x0:x1])  # CLIP sees the raw crop, on this machine only
@@ -190,7 +198,10 @@ class ItemWatcher:
         if not crops:
             return
         p_item, p_cat = self.scorer(self.embed(crops))
-        k = int(np.argmax(p_item))
+        qualities = [assess_crop_quality(c) for c in crops]
+        eligible = [i for i, prob in enumerate(p_item) if prob >= ITEM_P]
+        sharp = [i for i in eligible if not qualities[i].is_blurry]
+        k = max(sharp or eligible, key=lambda i: p_item[i] * qualities[i].score) if eligible else 0
         p = self._person(track_id)
         if t - p.last_held > HOLD_WINDOW_S:  # the hand was empty for a while: confirm afresh
             p.recent.clear()
@@ -200,14 +211,35 @@ class ItemWatcher:
         if p_item[k] < ITEM_P:
             return
         p.last_held = t
-        p.votes += p_cat[k] * p_item[k]
+        quality = qualities[k]
+        if quality.is_blurry and t - p.last_sharp <= HOLD_WINDOW_S:
+            return
+        if not quality.is_blurry:
+            p.last_sharp = t
+        if p.last_vote is not None:
+            p.votes *= 2 ** (-(t - p.last_vote) / DECAY_HALF_LIFE_S)
+        p.last_vote = t
+        weight = float(p_item[k]) * quality.score
+        p.votes += p_cat[k] * weight
         p.n_votes += 1
         if all(abs(t - c[0]) >= CROP_GAP_S for c in p.crops):  # kept for the LLM: redacted, or not kept at all
             safe = _redact(crops[k].copy(), *origins[k], [head_box(kp), *self.heads])
             if safe is not None:
-                p.crops.append((t, float(p_item[k]), safe))
+                p.crops.append((t, weight, safe))
                 p.crops = sorted(p.crops, key=lambda c: -c[1])[:KEEP_CROPS]
-        if (p.job is None and self.namer is not None and len(p.crops) >= MIN_CROPS and p.n_votes >= MIN_VOTES
+        if p.n_votes >= MIN_VOTES:
+            hazard, share, margin = self._hazard(p)
+            if hazard and (not p.locked or p.locked[0]["bin"] != "none"):
+                if hazard in self.special:
+                    message = self.special[hazard].to_message()
+                else:
+                    label = hazard.split(":", 1)[1]
+                    message = self.rules_engine.resolve_description(label) if self.rules_engine else None
+                    if not message or message["bin"] != "none":
+                        message = gm.from_suggestion({"name": label, "hazardous": True})
+                p.locked = message, "rules"
+                p.confidence, p.margin, p.item_id = share, margin, None
+        if (p.locked is None and p.job is None and self.namer is not None and len(p.crops) >= MIN_CROPS and p.n_votes >= MIN_VOTES
                 and self._catalog(p) is None):  # CLIP had its votes and still is not sure: ask the LLM
             p.job = self.executor.submit(self._identify, [c[2] for c in sorted(p.crops)])
 
@@ -215,34 +247,62 @@ class ItemWatcher:
         p = self.people.get(track_id)
         return p is not None and p.confirmed and now - p.last_held <= HOLD_WINDOW_S
 
+    def _hazard(self, p):
+        votes = {c: v for c, v in zip(self.scorer.cats, p.votes) if c.startswith("hazard:") or c in self.special}
+        total = float(p.votes.sum())
+        share = float(sum(votes.values())) / total if total else 0.0
+        if share + 1e-7 >= HAZARD_OVERRIDE_P:
+            return max(votes, key=votes.get), share, 2 * share - 1
+        return None, share, 0.0
+
     def _catalog(self, p: _Person) -> dict | None:
-        if p.n_votes < MIN_VOTES or p.votes.sum() <= 0:
+        total = float(p.votes.sum())
+        if p.n_votes < MIN_VOTES or total <= 0 or self._hazard(p)[0]:
             return None
-        total = p.votes.sum()
-        k = int(np.argmax(p.votes))
-        cid = self.scorer.cats[k]
-        if p.votes[k] / total >= KNOWN_P and cid in self.table:
-            return gm.from_catalog(cid, self.table)
-        pooled: dict[str, float] = {}
-        for c, v in zip(self.scorer.cats, p.votes):
-            pooled[PRODUCT_PARENT.get(c, c)] = pooled.get(PRODUCT_PARENT.get(c, c), 0.0) + float(v)
-        kind = max(pooled, key=pooled.get)
-        if pooled[kind] / total >= KNOWN_P and kind in self.table:
-            return gm.from_catalog(kind, self.table)
+        raw = dict(zip(self.scorer.cats, p.votes))
+        pooled = {}
+        for cid, vote in raw.items():
+            parent = PRODUCT_PARENT.get(cid, cid)
+            if parent not in self.table or self.table.get(cid, {}).get("bin") != self.table[parent]["bin"]:
+                parent = cid
+            pooled[parent] = pooled.get(parent, 0.0) + vote
+        for votes in (raw, pooled):
+            cid = max(votes, key=votes.get)
+            runner = max((v for c, v in votes.items() if c != cid), default=0.0)
+            p.confidence = float(votes[cid] / total)
+            p.margin = float((votes[cid] - runner) / total)
+            if cid in self.table and p.confidence >= KNOWN_P and p.margin >= MIN_MARGIN:
+                p.item_id = cid
+                return gm.from_catalog(cid, self.table)
         return None
 
     def answer(self, track_id: int, now: float) -> tuple[dict, str] | None:
-        """(message, "catalog" | "llm"), or None while nothing is known yet."""
         p = self.people.get(track_id)
         if p is None:
             return None
+        result = None
+        if p.job is not None and p.job.done() and not p.job.cancelled() and p.job.exception() is None:
+            result = p.job.result()
+        if result and result["bin"] == "none" and (not p.locked or p.locked[0]["bin"] != "none"):
+            p.locked, p.item_id = (result, "llm"), None
         if p.locked is None:
             known = self._catalog(p)
             if known is not None:
                 p.locked = known, "catalog"
-            elif p.job is not None and p.job.done() and p.job.exception() is None and p.job.result() is not None:
-                p.locked = p.job.result(), "llm"
+            elif result is not None:
+                p.locked = result, "llm"
         return p.locked
+
+    def answer_detail(self, track_id: int, now: float) -> dict | None:
+        answer = self.answer(track_id, now)
+        if answer is None:
+            return None
+        p = self.people[track_id]
+        return {"message": answer[0], "source": answer[1], "confidence": p.confidence,
+                "margin": p.margin, "model_backend": getattr(self.scorer, "backend_name", "clip")}
+
+    def catalog_id(self, track_id: int) -> str | None:
+        return self.people[track_id].item_id
 
     def set_heads(self, heads: list) -> None:
         """head_box() of everyone in the current frame (the guide sets this each frame)."""
@@ -262,14 +322,44 @@ class ItemWatcher:
     def _identify(self, crops: list[np.ndarray]) -> dict | None:
         try:
             ans = self.namer.name(crops)
-            if ans and ans.get("catalog_item_id") in self.table:
-                return gm.from_catalog(ans["catalog_item_id"], self.table)
-            gt = generic_type({"what": (ans or {}).get("what"), "generic": self.namer.describe(crops) or {}})
+            what = (ans or {}).get("what")
+            cid = (ans or {}).get("catalog_item_id")
+            if cid in self.special:
+                return self.special[cid].to_message()
+            named_rule = None
+            if self.rules_engine and what:
+                named_rule = self.rules_engine.resolve_description(what, ans.get("material"))
+                if named_rule and named_rule["bin"] == "none":
+                    return named_rule
+            if cid in self.table:
+                return gm.from_catalog(cid, self.table)
+            description = self.namer.describe(crops) or {}
+            gt = generic_type({"what": what, "generic": description})
             if gt is None:
-                return gm.default_trash((ans or {}).get("what"))
+                if self.rules_engine and description.get("name"):
+                    hazard = self.rules_engine.resolve_description(description["name"], description.get("material"))
+                    if hazard and hazard["bin"] == "none":
+                        return hazard
+                if description.get("hazardous"):
+                    return gm.from_suggestion({"name": description.get("name") or what, "hazardous": True})
+                return (named_rule if not description else None) or gm.default_trash(what)
+            rule = None
+            if self.rules_engine:
+                rule = self.rules_engine.resolve_description(
+                    gt["name"], gt["material"], gt["condition"] in ("food_residue", "liquid"))
+                if rule and rule["bin"] == "none":
+                    return rule
+                form = self.rules_engine.resolve_description(gt["form"].replace("_", " "))
+                if form and form["bin"] == "none":
+                    return form
+            special = gm.from_suggestion(for_event(gt))
+            if special["bin"] == "none":
+                return special
+            if rule:
+                return rule
             if self.advisor is not None and getattr(self.advisor, "available", True):
                 gt = self.advisor.suggest(gt)
-            return gm.from_suggestion(for_event(gt))
+            return gm.from_suggestion(for_event(gt), description.get("reasons"))
         except Exception as e:
             print(f"note: identification failed ({type(e).__name__}); trash on arrival", file=sys.stderr)
             raise
